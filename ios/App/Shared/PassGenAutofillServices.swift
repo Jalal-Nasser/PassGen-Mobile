@@ -178,6 +178,7 @@ enum PassGenVaultKeychain {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
     }
 
+    /// Any other status, such as "interaction not allowed", means that the item is there but locked.
     static var hasMasterPassword: Bool {
         lookupQueries.contains { query in
             let context = LAContext()
@@ -185,8 +186,7 @@ enum PassGenVaultKeychain {
             var query = query
             query[kSecReturnAttributes as String] = true
             query[kSecUseAuthenticationContext as String] = context
-            let status = SecItemCopyMatching(query as CFDictionary, nil)
-            return status == errSecSuccess || status == errSecInteractionNotAllowed
+            return SecItemCopyMatching(query as CFDictionary, nil) != errSecItemNotFound
         }
     }
 

@@ -19,7 +19,6 @@ jobs:
           xcrun simctl list devices available | grep -E '^--|iPhone' | tail -30
           udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; k=sorted(x for x in d if 'iOS' in x and d[x]); print([v for v in d[k[-1]] if 'iPhone' in v['name']][0]['udid'])")
           echo "UDID=$udid" >> $GITHUB_ENV
-          xcrun simctl boot $udid
       - name: Build
         run: |
           cd ios/App
@@ -30,7 +29,7 @@ jobs:
           wait; grep -E 'error' $RUNNER_TEMP/t.log | head -20 || true; grep -q 'TEST BUILD SUCCEEDED' $RUNNER_TEMP/t.log
       - name: Wait for boot
         timeout-minutes: 6
-        run: xcrun simctl bootstatus $UDID | tail -3
+        run: xcrun simctl bootstatus $UDID -b | tail -3
       - name: Install
         timeout-minutes: 4
         run: |
