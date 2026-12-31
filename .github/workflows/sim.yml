@@ -1,0 +1,48 @@
+name: Simulator flow
+on:
+  push:
+    branches: [claude/autofill-sim-test]
+permissions:
+  contents: read
+jobs:
+  sim:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fixed, nokey]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot simulator
+        run: |
+          xcrun simctl list devices available | grep -E '^--|iPhone' | tail -30
+          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; k=sorted(x for x in d if 'iOS' in x and d[x]); print([v for v in d[k[-1]] if 'iPhone' in v['name']][0]['udid'])")
+          echo "UDID=$udid" >> $GITHUB_ENV
+          xcrun simctl boot $udid
+      - name: Build
+        run: |
+          cd ios/App
+          [ "${{ matrix.variant }}" = nokey ] && /usr/libexec/PlistBuddy -c 'Delete :NSFaceIDUsageDescription' PassGenCredentialProvider/Info.plist
+          mkdir -p App/public; echo '{}' > App/capacitor.config.json; echo '<widget/>' > App/config.xml
+          (cd ../../simtest && python3 gen.py && xcodebuild -project SimTest.xcodeproj -scheme SimTest -destination "id=$UDID" -derivedDataPath $RUNNER_TEMP/dd build-for-testing > $RUNNER_TEMP/t.log 2>&1; echo tests $?) &
+          xcodebuild -project App.xcodeproj -target App -configuration Debug -sdk iphonesimulator ONLY_ACTIVE_ARCH=YES ARCHS=arm64 SYMROOT=$RUNNER_TEMP/build CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build > $RUNNER_TEMP/a.log 2>&1 || tail -40 $RUNNER_TEMP/a.log
+          wait; grep -E 'error' $RUNNER_TEMP/t.log | head -20 || true
+          xcrun simctl bootstatus $UDID -b | tail -1
+          xcrun simctl install $UDID $RUNNER_TEMP/build/Debug-iphonesimulator/App.app
+          xcrun simctl spawn $UDID notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+          xcrun simctl spawn $UDID notifyutil -p com.apple.BiometricKit.enrollmentChanged
+      - name: Run
+        run: |
+          mkdir -p /tmp/shots
+          xcrun simctl spawn $UDID log stream --level debug --predicate 'subsystem == "com.mdeploy.passgen" OR (process == "PassGenCredentialProvider" AND eventMessage CONTAINS[c] "error")' > /tmp/shots/device.log 2>&1 &
+          cd simtest
+          TEST_RUNNER_SHOTS=/tmp/shots TEST_RUNNER_VARIANT=${{ matrix.variant }} xcodebuild -project SimTest.xcodeproj -scheme SimTest -destination "id=$UDID" -derivedDataPath $RUNNER_TEMP/dd test-without-building > /tmp/shots/test.log 2>&1 || true
+          grep -E '^(RESULT|MISSING|SHOT|QUICKTYPE|LIST|SEARCH|MASTER|CONFIG|ALLOWED)|error:|TEST' /tmp/shots/test.log | cut -c1-300
+          tail -60 /tmp/shots/device.log | cut -c1-300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.variant }}
+          path: /tmp/shots
+          retention-days: 1
