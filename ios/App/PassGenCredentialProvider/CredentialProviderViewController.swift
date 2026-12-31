@@ -1,53 +1,10 @@
 import AuthenticationServices
 import CommonCrypto
 import CryptoKit
-import LocalAuthentication
 import os
-import Security
 import UIKit
 
 private let passgenAutofillLog = Logger(subsystem: "com.mdeploy.passgen", category: "AutoFill")
-
-private enum PassGenAutofillConstants {
-    static let appGroupIdentifier = "group.com.mdeploy.passgen"
-    static let metadataFileName = "autofill-metadata.json"
-    static let encryptedVaultFileName = "passgen-vault.pgvault"
-    static let keychainService = "com.passgen.native.ios"
-    static let keychainAccount = "vault-master-password"
-    static let accessGroupInfoKey = "PassGenKeychainAccessGroup"
-}
-
-private enum CredentialRequestKind {
-    case password
-    case oneTimeCode
-}
-
-private struct AutofillCredentialMetadata: Codable, Hashable {
-    var id: String
-    var serviceIdentifier: String
-    var serviceIdentifierType: String
-    var serviceName: String
-    var username: String
-    var domain: String?
-    var hasPassword: Bool
-    var hasOneTimeCode: Bool
-    var updatedAt: Date
-
-    var oneTimeCodeLabel: String {
-        let trimmedService = serviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedService.isEmpty, !trimmedUser.isEmpty {
-            return "\(trimmedService) (\(trimmedUser))"
-        }
-        return trimmedService.isEmpty ? "PassGen code" : trimmedService
-    }
-}
-
-private struct AutofillMetadataPayload: Codable {
-    var version: Int
-    var updatedAt: Date
-    var credentials: [AutofillCredentialMetadata]
-}
 
 private struct AutofillVaultEntry: Codable, Hashable {
     var id: String
@@ -115,67 +72,6 @@ private enum AutofillVaultError: LocalizedError {
     }
 }
 
-private enum PassGenAutofillKeychain {
-    private static var sharedAccessGroup: String? {
-        (Bundle.main.object(forInfoDictionaryKey: PassGenAutofillConstants.accessGroupInfoKey) as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty
-    }
-
-    static func evaluateBiometricAndReadPassword(prompt: String, completion: @escaping (String?) -> Void) {
-        let context = LAContext()
-        context.localizedFallbackTitle = "Use Master Password"
-        context.localizedCancelTitle = "Cancel"
-
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            completion(nil)
-            return
-        }
-
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: prompt) { success, _ in
-            guard success else {
-                completion(nil)
-                return
-            }
-
-            completion(readMasterPassword(using: context))
-        }
-    }
-
-    private static func readMasterPassword(using context: LAContext) -> String? {
-        context.interactionNotAllowed = true
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: PassGenAutofillConstants.keychainService,
-            kSecAttrAccount as String: PassGenAutofillConstants.keychainAccount,
-            kSecReturnData as String: true,
-            kSecUseAuthenticationContext as String: context
-        ]
-        if let sharedAccessGroup {
-            query[kSecAttrAccessGroup as String] = sharedAccessGroup
-        }
-
-        if let value = readPassword(query: query) {
-            return value
-        }
-
-        query.removeValue(forKey: kSecAttrAccessGroup as String)
-        return readPassword(query: query)
-    }
-
-    private static func readPassword(query: [String: Any]) -> String? {
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        return value
-    }
-}
-
 private final class PassGenAutofillVaultReader {
     private static let vaultMagic = "PASSGEN-NATIVE-IOS"
     private static let vaultVersion = 1
@@ -187,23 +83,8 @@ private final class PassGenAutofillVaultReader {
         return decoder
     }()
 
-    private var containerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PassGenAutofillConstants.appGroupIdentifier)
-    }
-
-    func loadMetadata() -> [AutofillCredentialMetadata] {
-        guard let metadataURL = containerURL?.appendingPathComponent(PassGenAutofillConstants.metadataFileName),
-              let data = try? Data(contentsOf: metadataURL),
-              let payload = try? Self.decoder.decode(AutofillMetadataPayload.self, from: data) else {
-            return []
-        }
-        return payload.credentials.sorted { lhs, rhs in
-            lhs.updatedAt > rhs.updatedAt
-        }
-    }
-
     func unlock(password: String) throws -> [AutofillVaultEntry] {
-        guard let vaultURL = containerURL?.appendingPathComponent(PassGenAutofillConstants.encryptedVaultFileName),
+        guard let vaultURL = PassGenAutofillContainer.encryptedVaultURL,
               FileManager.default.fileExists(atPath: vaultURL.path) else {
             throw AutofillVaultError.missingSharedVault
         }
@@ -274,282 +155,459 @@ private final class PassGenAutofillVaultReader {
 }
 
 final class CredentialProviderViewController: ASCredentialProviderViewController {
+    private struct Selection {
+        var item: AutofillCredentialMetadata
+        var kind: AutofillCredentialKind
+        /// False when iOS asked for this account directly, so there is no list to go back to.
+        var cameFromList: Bool
+    }
+
     private let reader = PassGenAutofillVaultReader()
-    private var visibleCredentials: [AutofillCredentialMetadata] = []
-    private var requestKind: CredentialRequestKind = .password
-
-    private lazy var tableView: UITableView = {
-        let tableView = UITableView(frame: .zero, style: .insetGrouped)
-        tableView.translatesAutoresizingMaskIntoConstraints = false
-        tableView.dataSource = self
-        tableView.delegate = self
-        return tableView
-    }()
-
-    private lazy var emptyLabel: UILabel = {
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        label.font = .preferredFont(forTextStyle: .body)
-        label.textColor = .secondaryLabel
-        return label
-    }()
+    private let vaultQueue = DispatchQueue(label: "com.mdeploy.passgen.autofill-vault", qos: .userInitiated)
+    private var isOnScreen = false
+    private var pendingSelection: Selection?
+    private var content: UIViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        configureViews()
     }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isOnScreen = true
+        startPendingSelection()
+    }
+
+    // MARK: Requests from iOS
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        requestKind = .password
-        visibleCredentials = filteredMetadata(for: serviceIdentifiers, kind: .password)
-        renderList(emptyMessage: "No matching PassGen passwords. Unlock PassGen Vault in the app after adding credentials.")
+        showList(kind: .password, serviceIdentifiers: serviceIdentifiers)
     }
 
-    // Third-party OTP provider visibility is available only on iOS versions whose
-    // AuthenticationServices framework exposes ASOneTimeCodeCredential APIs.
-    // Password AutoFill support is required; OTP visibility remains OS-gated.
     @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        requestKind = .oneTimeCode
-        visibleCredentials = filteredMetadata(for: serviceIdentifiers, kind: .oneTimeCode)
-        renderList(emptyMessage: "No matching PassGen verification codes.")
+        showList(kind: .oneTimeCode, serviceIdentifiers: serviceIdentifiers)
     }
 
+    // Every fill needs Face ID or the master password, so iOS always has to show the interface.
     override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
-        cancelForUserInteraction()
+        cancelRequest(.userInteractionRequired)
+    }
+
+    @available(iOS 17.0, *)
+    override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
+        cancelRequest(.userInteractionRequired)
     }
 
     override func prepareInterfaceToProvideCredential(for credentialIdentity: ASPasswordCredentialIdentity) {
-        requestKind = .password
-        let recordID = credentialIdentity.recordIdentifier ?? ""
-        guard let metadata = reader.loadMetadata().first(where: { $0.id == recordID && $0.hasPassword }) else {
-            cancel(with: AutofillVaultError.missingCredential)
-            return
-        }
-        authenticateAndComplete(metadata: metadata, kind: .password)
+        prepareDirectFill(
+            recordIdentifier: credentialIdentity.recordIdentifier,
+            serviceIdentifier: credentialIdentity.serviceIdentifier,
+            kind: .password
+        )
     }
 
     @available(iOS 17.0, *)
-    override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
-        cancelForUserInteraction()
-    }
-
-    @available(iOS 17.0, *)
-    override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
-        if let passwordRequest = credentialRequest as? ASPasswordCredentialRequest {
-            requestKind = .password
-            guard let identity = passwordRequest.credentialIdentity as? ASPasswordCredentialIdentity else {
-                cancel(with: AutofillVaultError.missingCredential)
-                return
-            }
-            let recordID = identity.recordIdentifier ?? ""
-            guard let metadata = reader.loadMetadata().first(where: { $0.id == recordID && $0.hasPassword }) else {
-                cancel(with: AutofillVaultError.missingCredential)
-                return
-            }
-            authenticateAndComplete(metadata: metadata, kind: .password)
+    override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+        let kind: AutofillCredentialKind
+        switch credentialRequest.type {
+        case .password:
+            kind = .password
+        case .oneTimeCode:
+            kind = .oneTimeCode
+        default:
+            cancelRequest(.credentialIdentityNotFound)
             return
         }
-
-        if #available(iOS 18.0, *), let codeRequest = credentialRequest as? ASOneTimeCodeCredentialRequest {
-            requestKind = .oneTimeCode
-            guard let identity = codeRequest.credentialIdentity as? ASOneTimeCodeCredentialIdentity else {
-                cancel(with: AutofillVaultError.missingCredential)
-                return
-            }
-            let recordID = identity.recordIdentifier ?? ""
-            let entryID = recordID.replacingOccurrences(of: ":totp", with: "")
-            guard let metadata = reader.loadMetadata().first(where: { $0.id == entryID && $0.hasOneTimeCode }) else {
-                cancel(with: AutofillVaultError.missingCredential)
-                return
-            }
-            authenticateAndComplete(metadata: metadata, kind: .oneTimeCode)
-            return
-        }
-
-        cancel(with: AutofillVaultError.missingCredential)
+        prepareDirectFill(
+            recordIdentifier: credentialRequest.credentialIdentity.recordIdentifier,
+            serviceIdentifier: credentialRequest.credentialIdentity.serviceIdentifier,
+            kind: kind
+        )
     }
 
     override func prepareInterfaceForExtensionConfiguration() {
-        visibleCredentials = reader.loadMetadata()
-        renderList(emptyMessage: "Unlock PassGen Vault in the app once to enable AutoFill metadata.")
-    }
-
-    private func configureViews() {
-        view.addSubview(tableView)
-        view.addSubview(emptyLabel)
-
-        NSLayoutConstraint.activate([
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            emptyLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-            emptyLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-            emptyLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
-        ])
-    }
-
-    private func renderList(emptyMessage: String) {
-        tableView.reloadData()
-        tableView.isHidden = visibleCredentials.isEmpty
-        emptyLabel.isHidden = !visibleCredentials.isEmpty
-        emptyLabel.text = emptyMessage
-    }
-
-    private func filteredMetadata(for serviceIdentifiers: [ASCredentialServiceIdentifier], kind: CredentialRequestKind) -> [AutofillCredentialMetadata] {
-        let metadata = reader.loadMetadata().filter { item in
-            switch kind {
-            case .password:
-                return item.hasPassword
-            case .oneTimeCode:
-                return item.hasOneTimeCode
-            }
+        let payload = PassGenAutofillContainer.loadMetadata()
+        // PassGen was just turned on in Settings, so iOS has no suggestions from it yet.
+        if let payload {
+            PassGenAutofillIdentityStore.register(payload.credentials)
         }
 
-        guard !serviceIdentifiers.isEmpty else {
-            return metadata
+        let message: String
+        if let payload {
+            message = payload.biometricUnlockEnabled == true
+                ? "AutoFill is on. PassGen will fill your \(payload.credentials.count) saved accounts with Face ID."
+                : "AutoFill is on. To fill with Face ID instead of your master password, open PassGen, go to Settings, and turn on Biometric Unlock."
+        } else {
+            message = "Open PassGen and unlock your vault once so that AutoFill can find your accounts."
         }
-
-        return metadata.filter { item in
-            serviceIdentifiers.contains { serviceIdentifier in
-                matches(item: item, serviceIdentifier: serviceIdentifier)
-            }
-        }
+        let status = AutofillStatusViewController(message: message, isWorking: false)
+        status.title = "PassGen AutoFill"
+        status.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.extensionContext.completeExtensionConfigurationRequest()
+        })
+        show(status)
     }
 
-    private func matches(item: AutofillCredentialMetadata, serviceIdentifier: ASCredentialServiceIdentifier) -> Bool {
-        let requested = serviceIdentifier.identifier.lowercased()
-        let requestedDomain = normalizedDomain(from: requested) ?? requested
-        let itemIdentifier = item.serviceIdentifier.lowercased()
-        let itemDomain = item.domain?.lowercased() ?? normalizedDomain(from: itemIdentifier) ?? itemIdentifier
-        return requestedDomain == itemDomain || requestedDomain.hasSuffix(".\(itemDomain)") || itemDomain.hasSuffix(".\(requestedDomain)")
+    // MARK: Screens
+
+    private func showList(kind: AutofillCredentialKind, serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        let list = AutofillCredentialListViewController(
+            metadata: PassGenAutofillContainer.loadMetadata()?.credentials ?? [],
+            kind: kind,
+            requestedHosts: serviceIdentifiers.compactMap { PassGenDomain.host(from: $0.identifier) }
+        )
+        list.onSelect = { [weak self] item in
+            self?.unlock(Selection(item: item, kind: kind, cameFromList: true))
+        }
+        list.navigationItem.leftBarButtonItem = makeCancelButton()
+        show(list)
     }
 
-    private func authenticateAndComplete(metadata: AutofillCredentialMetadata, kind: CredentialRequestKind) {
-        PassGenAutofillKeychain.evaluateBiometricAndReadPassword(prompt: "Unlock PassGen Vault for AutoFill") { [weak self] password in
+    private func prepareDirectFill(
+        recordIdentifier: String?,
+        serviceIdentifier: ASCredentialServiceIdentifier,
+        kind: AutofillCredentialKind
+    ) {
+        let entryID = AutofillCredentialMetadata.entryID(fromRecordIdentifier: recordIdentifier ?? "")
+        guard let item = PassGenAutofillContainer.loadMetadata()?.credentials.first(where: {
+            $0.id == entryID && $0.supports(kind)
+        }) else {
+            // The suggestion is older than the vault. The list still lets the person pick an account.
+            showList(kind: kind, serviceIdentifiers: [serviceIdentifier])
+            return
+        }
+
+        let status = AutofillStatusViewController(message: "Unlocking \(item.serviceName)…", isWorking: true)
+        status.title = "PassGen"
+        status.navigationItem.leftBarButtonItem = makeCancelButton()
+        show(status)
+        pendingSelection = Selection(item: item, kind: kind, cameFromList: false)
+        startPendingSelection()
+    }
+
+    /// Face ID and alerts both fail before the extension is on screen, so a direct fill waits for that.
+    private func startPendingSelection() {
+        guard isOnScreen, let selection = pendingSelection else { return }
+        pendingSelection = nil
+        unlock(selection)
+    }
+
+    private func show(_ screen: UIViewController) {
+        if let content {
+            content.willMove(toParent: nil)
+            content.view.removeFromSuperview()
+            content.removeFromParent()
+        }
+        let navigation = UINavigationController(rootViewController: screen)
+        addChild(navigation)
+        navigation.view.frame = view.bounds
+        navigation.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(navigation.view)
+        navigation.didMove(toParent: self)
+        content = navigation
+    }
+
+    private func makeCancelButton() -> UIBarButtonItem {
+        UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
+            self?.cancelRequest(.userCanceled)
+        })
+    }
+
+    // MARK: Unlocking
+
+    private func unlock(_ selection: Selection) {
+        guard PassGenVaultKeychain.hasMasterPassword else {
+            askForMasterPassword(selection, message: messageForMissingFaceIDItem())
+            return
+        }
+
+        PassGenVaultKeychain.readMasterPasswordWithBiometrics(
+            prompt: "Fill your \(selection.item.serviceName) account",
+            fallbackTitle: "Use Master Password"
+        ) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let password {
-                    self.complete(metadata: metadata, kind: kind, masterPassword: password)
-                } else {
-                    self.presentMasterPasswordPrompt(metadata: metadata, kind: kind)
+                switch result {
+                case .success(let password):
+                    self.fill(selection, masterPassword: password, wasTyped: false)
+                case .failure(.cancelled):
+                    self.stop(selection)
+                case .failure(.useMasterPassword):
+                    self.askForMasterPassword(selection, message: "Enter your master password to fill this account.")
+                case .failure(let error):
+                    self.askForMasterPassword(selection, message: error.localizedDescription)
                 }
             }
         }
     }
 
-    private func presentMasterPasswordPrompt(metadata: AutofillCredentialMetadata, kind: CredentialRequestKind) {
-        let alert = UIAlertController(
-            title: "Unlock PassGen Vault",
-            message: "Enter your master password to fill this credential.",
-            preferredStyle: .alert
-        )
+    private func messageForMissingFaceIDItem() -> String {
+        if PassGenAutofillContainer.loadMetadata()?.biometricUnlockEnabled == true {
+            return BiometricUnlockError.noStoredSecret.localizedDescription
+        }
+        return "To fill with Face ID instead, open PassGen, go to Settings, and turn on Biometric Unlock."
+    }
+
+    private func askForMasterPassword(_ selection: Selection, message: String) {
+        let alert = UIAlertController(title: "Enter Master Password", message: message, preferredStyle: .alert)
         alert.addTextField { field in
             field.placeholder = "Master password"
             field.isSecureTextEntry = true
             field.textContentType = .password
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
-            self?.cancel(with: AutofillVaultError.invalidPassword)
+            self?.stop(selection)
         })
         alert.addAction(UIAlertAction(title: "Unlock", style: .default) { [weak self, weak alert] _ in
-            guard let password = alert?.textFields?.first?.text, !password.isEmpty else {
-                self?.presentMasterPasswordPrompt(metadata: metadata, kind: kind)
-                return
+            let password = alert?.textFields?.first?.text ?? ""
+            if password.isEmpty {
+                self?.askForMasterPassword(selection, message: message)
+            } else {
+                self?.fill(selection, masterPassword: password, wasTyped: true)
             }
-            self?.complete(metadata: metadata, kind: kind, masterPassword: password)
         })
         present(alert, animated: true)
     }
 
-    private func complete(metadata: AutofillCredentialMetadata, kind: CredentialRequestKind, masterPassword: String) {
-        do {
-            let entries = try reader.unlock(password: masterPassword)
-            guard let entry = entries.first(where: { $0.id == metadata.id }) else {
-                throw AutofillVaultError.missingCredential
-            }
-
-            switch kind {
-            case .password:
-                let credential = ASPasswordCredential(user: entry.username, password: entry.password)
-                extensionContext.completeRequest(withSelectedCredential: credential, completionHandler: nil)
-            case .oneTimeCode:
-                if #available(iOS 18.0, *) {
-                    guard let secret = entry.totpSecret,
-                          let code = PassGenAutofillTOTP.currentCode(
-                            secret: secret,
-                            digits: entry.totpDigits ?? 6,
-                            period: entry.totpPeriod ?? 30,
-                            algorithm: entry.totpAlgorithm ?? "SHA1",
-                            date: Date()
-                          ) else {
-                        throw AutofillVaultError.oneTimeCodeUnavailable
+    private func fill(_ selection: Selection, masterPassword: String, wasTyped: Bool) {
+        view.isUserInteractionEnabled = false
+        vaultQueue.async { [weak self, reader] in
+            let result = Result { try reader.unlock(password: masterPassword) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.view.isUserInteractionEnabled = true
+                do {
+                    let entries = try result.get()
+                    if wasTyped {
+                        self.restoreFaceIDItem(masterPassword)
                     }
-                    let credential = ASOneTimeCodeCredential(code: code)
-                    extensionContext.completeOneTimeCodeRequest(using: credential, completionHandler: nil)
-                } else {
-                    throw AutofillVaultError.oneTimeCodeUnavailable
+                    guard let entry = entries.first(where: { $0.id == selection.item.id }) else {
+                        throw AutofillVaultError.missingCredential
+                    }
+                    try self.complete(with: entry, kind: selection.kind)
+                } catch AutofillVaultError.invalidPassword {
+                    self.askForMasterPassword(
+                        selection,
+                        message: wasTyped
+                            ? "That master password is incorrect. Try again."
+                            : "Your master password has changed. Enter the new one once and Face ID will use it from the next time."
+                    )
+                } catch {
+                    passgenAutofillLog.error("Credential completion failed: \(error.localizedDescription, privacy: .public)")
+                    self.showError(error, selection: selection)
                 }
             }
-        } catch {
-            passgenAutofillLog.error("Credential completion failed: \(error.localizedDescription, privacy: .public)")
-            showRetryableError(error, metadata: metadata, kind: kind)
         }
     }
 
-    private func showRetryableError(_ error: Error, metadata: AutofillCredentialMetadata, kind: CredentialRequestKind) {
-        let message = (error as? LocalizedError)?.errorDescription ?? "Unable to unlock PassGen Vault."
-        let alert = UIAlertController(title: "PassGen AutoFill", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
-            self?.cancel(with: error)
-        })
-        alert.addAction(UIAlertAction(title: "Try Again", style: .default) { [weak self] _ in
-            self?.presentMasterPasswordPrompt(metadata: metadata, kind: kind)
+    /// iOS drops the Face ID item when the enrolled face changes. The correct master password puts it back,
+    /// but only for someone who has Face ID turned on in PassGen.
+    private func restoreFaceIDItem(_ masterPassword: String) {
+        guard PassGenAutofillContainer.loadMetadata()?.biometricUnlockEnabled == true,
+              PassGenVaultKeychain.isBiometryAvailable else { return }
+        PassGenVaultKeychain.saveMasterPassword(masterPassword)
+    }
+
+    private func complete(with entry: AutofillVaultEntry, kind: AutofillCredentialKind) throws {
+        switch kind {
+        case .password:
+            let credential = ASPasswordCredential(user: entry.username, password: entry.password)
+            extensionContext.completeRequest(withSelectedCredential: credential, completionHandler: nil)
+        case .oneTimeCode:
+            guard #available(iOS 18.0, *),
+                  let secret = entry.totpSecret,
+                  let code = PassGenAutofillTOTP.currentCode(
+                    secret: secret,
+                    digits: entry.totpDigits ?? 6,
+                    period: entry.totpPeriod ?? 30,
+                    algorithm: entry.totpAlgorithm ?? "SHA1",
+                    date: Date()
+                  ) else {
+                throw AutofillVaultError.oneTimeCodeUnavailable
+            }
+            extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil)
+        }
+    }
+
+    private func showError(_ error: Error, selection: Selection) {
+        let alert = UIAlertController(title: "PassGen AutoFill", message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.stop(selection)
         })
         present(alert, animated: true)
     }
 
-    private func cancelForUserInteraction() {
-        let error = NSError(
-            domain: ASExtensionErrorDomain,
-            code: ASExtensionError.userInteractionRequired.rawValue,
-            userInfo: nil
-        )
-        extensionContext.cancelRequest(withError: error)
+    private func stop(_ selection: Selection) {
+        if !selection.cameFromList {
+            cancelRequest(.userCanceled)
+        }
     }
 
-    private func cancel(with error: Error) {
-        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        let nsError = NSError(
-            domain: ASExtensionErrorDomain,
-            code: ASExtensionError.failed.rawValue,
-            userInfo: [NSLocalizedDescriptionKey: message]
-        )
-        extensionContext.cancelRequest(withError: nsError)
+    private func cancelRequest(_ code: ASExtensionError.Code) {
+        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue))
     }
 }
 
-extension CredentialProviderViewController: UITableViewDataSource, UITableViewDelegate {
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        visibleCredentials.count
+/// Accounts for the current site, then all others, with search over both.
+private final class AutofillCredentialListViewController: UITableViewController, UISearchResultsUpdating {
+    var onSelect: ((AutofillCredentialMetadata) -> Void)?
+
+    private let metadata: [AutofillCredentialMetadata]
+    private let kind: AutofillCredentialKind
+    private let requestedHosts: [String]
+    private var sections = AutofillCredentialSections(suggested: [], others: [])
+    private var query = ""
+
+    init(metadata: [AutofillCredentialMetadata], kind: AutofillCredentialKind, requestedHosts: [String]) {
+        self.metadata = metadata
+        self.kind = kind
+        self.requestedHosts = requestedHosts
+        super.init(style: .insetGrouped)
+        title = kind == .password ? "Passwords" : "Verification Codes"
     }
 
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        let item = visibleCredentials[indexPath.row]
-        cell.textLabel?.text = requestKind == .oneTimeCode ? item.oneTimeCodeLabel : item.serviceName
-        cell.detailTextLabel?.text = requestKind == .oneTimeCode ? "Verification code" : item.username
-        cell.accessoryType = .disclosureIndicator
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let search = UISearchController(searchResultsController: nil)
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = "Search accounts"
+        search.searchBar.autocapitalizationType = .none
+        search.searchBar.autocorrectionType = .no
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+        reload()
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        query = searchController.searchBar.text ?? ""
+        reload()
+    }
+
+    private func reload() {
+        sections = AutofillCredentialCatalog.sections(from: metadata, kind: kind, requestedHosts: requestedHosts, query: query)
+        tableView.backgroundView = sections.isEmpty ? makeEmptyLabel() : nil
+        tableView.reloadData()
+    }
+
+    private func makeEmptyLabel() -> UILabel {
+        let label = UILabel()
+        if !query.isEmpty {
+            label.text = "No accounts match “\(query)”."
+        } else if metadata.isEmpty {
+            label.text = "Open PassGen and unlock your vault once so that AutoFill can find your accounts."
+        } else {
+            label.text = kind == .password ? "No saved passwords." : "No saved verification codes."
+        }
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .body)
+        label.textColor = .secondaryLabel
+        return label
+    }
+
+    private func items(in section: Int) -> [AutofillCredentialMetadata] {
+        section == 0 ? sections.suggested : sections.others
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        2
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        items(in: section).count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        guard !items(in: section).isEmpty else { return nil }
+        guard let site = requestedHosts.first else { return "All accounts" }
+        if section == 0 { return "For \(site)" }
+        return sections.suggested.isEmpty && query.isEmpty ? "Nothing saved for \(site). All accounts" : "Other accounts"
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "account")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "account")
+        let item = items(in: indexPath.section)[indexPath.row]
+        cell.textLabel?.text = item.serviceName
+        cell.detailTextLabel?.text = ([item.username] + item.hosts.prefix(1)).filter { !$0.isEmpty }.joined(separator: " · ")
+        cell.detailTextLabel?.textColor = .secondaryLabel
         return cell
     }
 
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        authenticateAndComplete(metadata: visibleCredentials[indexPath.row], kind: requestKind)
+        let item = items(in: indexPath.section)[indexPath.row]
+        if indexPath.section == 1, let site = requestedHosts.first {
+            confirmFilling(item, on: site)
+        } else {
+            onSelect?(item)
+        }
+    }
+
+    /// Look-alike sites are how passwords get stolen, so filling one site's account on another takes a second tap.
+    private func confirmFilling(_ item: AutofillCredentialMetadata, on site: String) {
+        let message = item.hosts.first.map { "This account is saved for \($0), not \(site)." }
+            ?? "This account has no website. Add \(site) to it in PassGen to have it suggested here."
+        let alert = UIAlertController(title: "Fill \(item.serviceName) on \(site)?", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Fill", style: .default) { [weak self] _ in
+            self?.onSelect?(item)
+        })
+        // An active search is itself presented by this screen.
+        (presentedViewController ?? self).present(alert, animated: true)
+    }
+}
+
+private final class AutofillStatusViewController: UIViewController {
+    private let message: String
+    private let isWorking: Bool
+
+    init(message: String, isWorking: Bool) {
+        self.message = message
+        self.isWorking = isWorking
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        let label = UILabel()
+        label.text = message
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .body)
+        label.textColor = .secondaryLabel
+
+        let stack = UIStackView(arrangedSubviews: [label])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        if isWorking {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            stack.insertArrangedSubview(spinner, at: 0)
+        }
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
     }
 }
 
@@ -627,26 +685,5 @@ private enum PassGenAutofillTOTP {
         }
 
         return output
-    }
-}
-
-private func normalizedDomain(from rawURL: String) -> String? {
-    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-
-    if let directURL = URL(string: trimmed), let host = directURL.host {
-        return host.replacingOccurrences(of: "www.", with: "")
-    }
-
-    if let prefixed = URL(string: "https://\(trimmed)"), let host = prefixed.host {
-        return host.replacingOccurrences(of: "www.", with: "")
-    }
-
-    return nil
-}
-
-private extension String {
-    var nonEmpty: String? {
-        isEmpty ? nil : self
     }
 }

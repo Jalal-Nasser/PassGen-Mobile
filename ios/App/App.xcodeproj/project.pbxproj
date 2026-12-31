@@ -19,6 +19,12 @@
 		B6A000032E54000000100001 /* LocalAuthentication.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B6A0000D2E54000000100001 /* LocalAuthentication.framework */; };
 		B6A000042E54000000100001 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B6A0000E2E54000000100001 /* Security.framework */; };
 		B6A000052E54000000100001 /* PassGenCredentialProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B6A000062E54000000100001 /* PassGenCredentialProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B6A000222E54000000100001 /* PassGenAutofillCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6A000212E54000000100001 /* PassGenAutofillCore.swift */; };
+		B6A000232E54000000100001 /* PassGenAutofillCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6A000212E54000000100001 /* PassGenAutofillCore.swift */; };
+		B6A000252E54000000100001 /* PassGenAutofillServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6A000242E54000000100001 /* PassGenAutofillServices.swift */; };
+		B6A000262E54000000100001 /* PassGenAutofillServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6A000242E54000000100001 /* PassGenAutofillServices.swift */; };
+		B6A000282E54000000100001 /* public_suffixes.txt in Resources */ = {isa = PBXBuildFile; fileRef = B6A000272E54000000100001 /* public_suffixes.txt */; };
+		B6A000292E54000000100001 /* public_suffixes.txt in Resources */ = {isa = PBXBuildFile; fileRef = B6A000272E54000000100001 /* public_suffixes.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,6 +70,9 @@
 		B6A0000C2E54000000100001 /* AuthenticationServices.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AuthenticationServices.framework; path = System/Library/Frameworks/AuthenticationServices.framework; sourceTree = SDKROOT; };
 		B6A0000D2E54000000100001 /* LocalAuthentication.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = LocalAuthentication.framework; path = System/Library/Frameworks/LocalAuthentication.framework; sourceTree = SDKROOT; };
 		B6A0000E2E54000000100001 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		B6A000212E54000000100001 /* PassGenAutofillCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassGenAutofillCore.swift; sourceTree = "<group>"; };
+		B6A000242E54000000100001 /* PassGenAutofillServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassGenAutofillServices.swift; sourceTree = "<group>"; };
+		B6A000272E54000000100001 /* public_suffixes.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = public_suffixes.txt; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -93,6 +102,7 @@
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				B6A000072E54000000100001 /* PassGenCredentialProvider */,
+				B6A0002A2E54000000100001 /* Shared */,
 				B6A0000F2E54000000100001 /* Frameworks */,
 				504EC3051FED79650016851F /* Products */,
 			);
@@ -141,6 +151,16 @@
 				B6A0000E2E54000000100001 /* Security.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		B6A0002A2E54000000100001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				B6A000212E54000000100001 /* PassGenAutofillCore.swift */,
+				B6A000242E54000000100001 /* PassGenAutofillServices.swift */,
+				B6A000272E54000000100001 /* public_suffixes.txt */,
+			);
+			path = Shared;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -257,6 +277,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B6A000282E54000000100001 /* public_suffixes.txt in Resources */,
 				504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */,
 				50B271D11FEDC1A000F3C39B /* public in Resources */,
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */,
@@ -270,6 +291,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B6A000292E54000000100001 /* public_suffixes.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -280,6 +302,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B6A000222E54000000100001 /* PassGenAutofillCore.swift in Sources */,
+				B6A000252E54000000100001 /* PassGenAutofillServices.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -288,6 +312,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B6A000232E54000000100001 /* PassGenAutofillCore.swift in Sources */,
+				B6A000262E54000000100001 /* PassGenAutofillServices.swift in Sources */,
 				B6A000012E54000000100001 /* CredentialProviderViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

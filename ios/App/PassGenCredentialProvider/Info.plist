@@ -39,6 +39,8 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).CredentialProviderViewController</string>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>PassGen uses Face ID to unlock your encrypted vault securely.</string>
 	<key>PassGenKeychainAccessGroup</key>
 	<string>$(AppIdentifierPrefix)com.mdeploy.passgen</string>
 </dict>
