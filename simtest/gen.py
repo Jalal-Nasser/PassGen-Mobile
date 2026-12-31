@@ -1,3 +1,4 @@
+import os; os.makedirs('SimTest.xcodeproj', exist_ok=True)
 open('SimTest.xcodeproj/project.pbxproj','w').write('''// !$*UTF8*$!
 {archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
 A1 = {isa = PBXProject; buildConfigurationList = A8; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A2; productRefGroup = A3; projectDirPath = ""; projectRoot = ""; targets = (A4);};
