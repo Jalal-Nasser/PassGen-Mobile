@@ -256,7 +256,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let list = AutofillCredentialListViewController(
             metadata: PassGenAutofillContainer.loadMetadata()?.credentials ?? [],
             kind: kind,
-            requestedHosts: serviceIdentifiers.compactMap { PassGenDomain.host(from: $0.identifier) }
+            requestedHosts: serviceIdentifiers.map { PassGenDomain.host(from: $0.identifier) ?? $0.identifier }
         )
         list.onSelect = { [weak self] item in
             self?.unlock(Selection(item: item, kind: kind, cameFromList: true))
@@ -318,7 +318,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: Unlocking
 
     private func unlock(_ selection: Selection) {
-        guard PassGenVaultKeychain.hasMasterPassword else {
+        let isTurnedOff = PassGenAutofillContainer.loadMetadata()?.biometricUnlockEnabled == false
+        guard !isTurnedOff, PassGenVaultKeychain.hasMasterPassword else {
             askForMasterPassword(selection, message: messageForMissingFaceIDItem())
             return
         }

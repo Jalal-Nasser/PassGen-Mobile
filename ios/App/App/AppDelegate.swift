@@ -1748,7 +1748,12 @@ private final class NativeVaultViewModel: ObservableObject {
         generatedPassword = generatePassword()
         startNetworkMonitor()
         logSyncNowAvailability(source: "bootstrap")
+        PassGenAutofillSharedStore.setBiometricUnlockEnabled(passkeyUnlockEnabled)
         PassGenAutofillSharedStore.refreshIdentities()
+        if !passkeyUnlockEnabled {
+            // The keychain outlives a deleted app, so a reinstall can find the previous vault's password.
+            PassGenVaultKeychain.deleteMasterPassword()
+        }
 
         refreshSupabaseSessionIfNeeded()
         refreshTierFromRevenueCat()
@@ -1802,7 +1807,7 @@ private final class NativeVaultViewModel: ObservableObject {
             lastSuccessfulPassword = enteredPassword
 
             if passkeyUnlockEnabled {
-                if !usingBiometrics {
+                if !usingBiometrics, PassGenVaultKeychain.isBiometryAvailable {
                     let status = PassGenVaultKeychain.saveMasterPassword(enteredPassword)
                     if status != errSecSuccess {
                         alertState = AlertState(message: "Face ID could not be prepared (error \(status)). PassGen will keep asking for your master password.")
