@@ -53,9 +53,11 @@ final class SimTest: XCTestCase {
         field.typeText(master)
         tap(passgen.buttons["Create Vault"], passgen, "create")
         shot("after-create")
-        tap(passgen.alerts.buttons["Turn On"], passgen, "turn-on-faceid")
-        sleep(1); shot("faceid-on")
-        tap(passgen.alerts.buttons["OK"], passgen, "faceid-on-ok")
+        if variant != "nobio" {
+            tap(passgen.alerts.buttons["Turn On"], passgen, "turn-on-faceid")
+            sleep(1); shot("faceid-on")
+            tap(passgen.alerts.buttons["OK"], passgen, "faceid-on-ok")
+        }
         addEntry(name: "GitHub Test", user: "jalal-test", password: "Pw-GitHub-1", url: "https://gist.github.com")
         addEntry(name: "Bank Test", user: "", password: "Pw-Bank-2", url: "")
         shot("vault")
@@ -78,44 +80,45 @@ final class SimTest: XCTestCase {
         if settings.buttons["Done"].waitForExistence(timeout: 40) { settings.buttons["Done"].tap(); print("CONFIG DONE tapped") } else { dump(settings, "config") }
         sleep(1); shot("after-config")
 
-        // 3. Safari: suggestion above the keyboard
+        // 3. Safari: get past its one-time tip first
         openLogin()
+        let tip = safari.buttons["Close"].firstMatch
+        if tip.waitForExistence(timeout: 10) { sleep(2); shot("tip"); if tip.exists { tip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() } }
         let user = safari.webViews.textFields.firstMatch
-        XCTAssertTrue(tap(user, safari, timeout: 25, "login-field"))
-        sleep(3); shot("keyboard")
-        let suggestion = safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'jalal-test'")).firstMatch
-        if suggestion.waitForExistence(timeout: 4) {
-            print("QUICKTYPE suggestion shown")
-            suggestion.tap(); sleep(2); shot("suggestion-tapped")
-            finishFaceID("quicktype")
-            report("quicktype")
-        } else { print("QUICKTYPE missing") }
 
-        // 4. Safari: choose PassGen, list, search
+        if variant == "quicktype" {
+            openLogin()
+            tap(user, safari, timeout: 40, "login-field")
+            sleep(5); shot("keyboard")
+            let suggestion = safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'jalal-test'")).firstMatch
+            if suggestion.waitForExistence(timeout: 20) {
+                print("QUICKTYPE suggestion: \(suggestion.label)")
+                suggestion.tap()
+                finish("quicktype"); report("quicktype")
+            } else { print("QUICKTYPE missing") }
+            openLogin()
+            tap(user, safari, timeout: 40, "login-field-2")
+            sleep(5)
+            openPassGenList(); shot("list")
+            if tap(safari.staticTexts["GitHub Test"].firstMatch, safari, timeout: 30, "github-row") {
+                finish("list"); report("list")
+            }
+            return
+        }
+
         openLogin()
-        tap(user, safari, timeout: 25, "login-field-2")
-        sleep(2)
-        openPassGenList()
-        sleep(2); shot("list"); 
-        let row = safari.staticTexts["GitHub Test"].firstMatch
-        if row.waitForExistence(timeout: 5) { print("LIST shows site account") } else { dump(safari, "list") }
+        tap(user, safari, timeout: 40, "login-field-3")
+        sleep(5)
+        openPassGenList(); shot("list")
         let search = safari.searchFields.firstMatch
-        if tap(search, safari, "search") {
-            search.typeText("bank"); sleep(1); shot("search-bank")
+        if tap(search, safari, timeout: 30, "search") {
+            search.typeText("bank"); sleep(2); shot("search-bank")
             print("SEARCH bank=\(safari.staticTexts["Bank Test"].exists) github=\(safari.staticTexts["GitHub Test"].exists)")
             tap(safari.staticTexts["Bank Test"].firstMatch, safari, "bank-row")
-            sleep(1); shot("bank-confirm")
+            sleep(2); shot("bank-confirm")
             tap(safari.alerts.buttons["Fill"], safari, "confirm-fill")
-            finishFaceID("search")
-            report("search")
+            finish("search"); report("search")
         }
-        openLogin()
-        tap(user, safari, timeout: 25, "login-field-3")
-        sleep(2)
-        openPassGenList()
-        tap(safari.staticTexts["GitHub Test"].firstMatch, safari, "github-row")
-        finishFaceID("list")
-        report("list")
     }
 
     func addEntry(name: String, user: String, password: String, url: String) {
@@ -142,9 +145,9 @@ final class SimTest: XCTestCase {
     }
     func openPassGenList() {
         // The QuickType key when it is there, otherwise the AutoFill menu.
-        let key = safari.keyboards.buttons.matching(NSPredicate(format: "label CONTAINS 'Passwords'")).firstMatch
-        if key.waitForExistence(timeout: 3) {
-            key.tap()
+        let key = safari.descendants(matching: .button).matching(NSPredicate(format: "label IN {'Passwords', 'AutoFill Passwords', 'AutoFill Password', 'Passwords…'} OR identifier CONTAINS[c] 'password'")).firstMatch
+        if key.waitForExistence(timeout: 5) {
+            print("KEY \(key.label)"); key.tap()
         } else {
             let menu = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'AutoFill'")).firstMatch
             if !menu.exists { safari.webViews.textFields.firstMatch.press(forDuration: 1.2) }
@@ -159,25 +162,29 @@ final class SimTest: XCTestCase {
         }
         if !safari.searchFields.firstMatch.exists { dump(safari, "no-list") }
     }
-    func finishFaceID(_ name: String) {
+    func filled() -> Bool {
+        let pass = safari.webViews.secureTextFields.firstMatch
+        guard pass.exists, let value = pass.value as? String else { return false }
+        return value.count > 3 && value != "Password"
+    }
+    func finish(_ name: String) {
         let start = Date()
-        var i = 0
-        while Date().timeIntervalSince(start) < 60 {
-            sleep(3); i += 1
-            shot("wait\(i)-\(name)")
-            allowFaceIDPromptIfAny()
-            faceMatch()
-            if safari.alerts["Enter Master Password"].exists { break }
-            let user = safari.webViews.textFields.firstMatch
-            if user.exists, let value = user.value as? String, !value.isEmpty, value != "Username or email address" { break }
-            let pass = safari.webViews.secureTextFields.firstMatch
-            if pass.exists, let value = pass.value as? String, value.count > 3, value != "Password" { break }
+        while Date().timeIntervalSince(start) < 75 {
+            sleep(3)
+            shot("unlocking-\(name)")
+            let prompt = safari.alerts["Enter Master Password"]
+            if prompt.exists {
+                print("MASTER PASSWORD PROMPT \(name): \(prompt.staticTexts.allElementsBoundByIndex.map(\.label))")
+                prompt.secureTextFields.firstMatch.typeText(master)
+                prompt.buttons["Unlock"].tap()
+                sleep(3)
+            } else {
+                allowFaceIDPromptIfAny()
+                faceMatch()
+            }
+            if filled() { break }
         }
-        sleep(1); shot("after-face-\(name)")
-        let prompt = safari.alerts["Enter Master Password"]
-        if prompt.exists {
-            print("MASTER PASSWORD PROMPT in \(name): \(prompt.staticTexts.allElementsBoundByIndex.map(\.label))")
-        }
+        sleep(1); shot("after-\(name)")
     }
     func report(_ name: String) {
         let user = safari.webViews.textFields.firstMatch

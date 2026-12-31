@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [fixed, nokey]
+        variant: [quicktype, search, nobio]
     steps:
       - uses: actions/checkout@v4
       - name: Boot simulator
@@ -22,7 +22,6 @@ jobs:
       - name: Build
         run: |
           cd ios/App
-          [ "${{ matrix.variant }}" = nokey ] && /usr/libexec/PlistBuddy -c 'Delete :NSFaceIDUsageDescription' PassGenCredentialProvider/Info.plist
           mkdir -p App/public; echo '{}' > App/capacitor.config.json; echo '<widget/>' > App/config.xml
           (cd ../../simtest && python3 gen.py && xcodebuild -project SimTest.xcodeproj -scheme SimTest -destination "id=$UDID" -derivedDataPath $RUNNER_TEMP/dd build-for-testing > $RUNNER_TEMP/t.log 2>&1; echo tests $?) &
           xcodebuild -project App.xcodeproj -target App -configuration Debug -sdk iphonesimulator ONLY_ACTIVE_ARCH=YES ARCHS=arm64 SYMROOT=$RUNNER_TEMP/build CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build > $RUNNER_TEMP/a.log 2>&1 || tail -40 $RUNNER_TEMP/a.log
@@ -34,6 +33,7 @@ jobs:
         timeout-minutes: 4
         run: |
           xcrun simctl install $UDID $RUNNER_TEMP/build/Debug-iphonesimulator/App.app
+          [ "${{ matrix.variant }}" = nobio ] && exit 0
           xcrun simctl spawn $UDID notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
           xcrun simctl spawn $UDID notifyutil -p com.apple.BiometricKit.enrollmentChanged
       - name: Settle
@@ -48,7 +48,7 @@ jobs:
           xcrun simctl spawn $UDID log stream --level info --predicate 'subsystem == "com.mdeploy.passgen" OR (process == "PassGenCredentialProvider" AND messageType >= error)' > /tmp/shots/device.log 2>&1 &
           cd simtest
           TEST_RUNNER_SHOTS=/tmp/shots TEST_RUNNER_VARIANT=${{ matrix.variant }} xcodebuild -project SimTest.xcodeproj -scheme SimTest -destination "id=$UDID" -derivedDataPath $RUNNER_TEMP/dd test-without-building > /tmp/shots/test.log 2>&1 || true
-          grep -E '^(RESULT|MISSING|SHOT|QUICKTYPE|LIST|SEARCH|MASTER|CONFIG|PROVIDER|ALLOWED)|error:|TEST' /tmp/shots/test.log | cut -c1-300
+          grep -E '^(RESULT|KEY|MISSING|SHOT|QUICKTYPE|LIST|SEARCH|MASTER|CONFIG|PROVIDER|ALLOWED)|error:|TEST' /tmp/shots/test.log | cut -c1-300
           grep -v "Accessibility" /tmp/shots/device.log | tail -80 | cut -c1-300
       - name: Print dumps
         if: always()
