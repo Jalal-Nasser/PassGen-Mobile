@@ -69,7 +69,7 @@ final class SimTest: XCTestCase {
         if !auto.waitForExistence(timeout: 4) { settings.swipeUp() }
         tap(auto, settings, "autofill-settings")
         sleep(1); shot("autofill-settings")
-        let toggle = settings.switches.matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch
+        let toggle = settings.switches.matching(NSPredicate(format: "label CONTAINS[c] 'PassGen' AND NOT label CONTAINS[c] 'website'")).firstMatch
         if toggle.waitForExistence(timeout: 5) {
             let inner = toggle.switches.firstMatch
             (inner.exists ? inner : toggle).tap()
@@ -145,7 +145,7 @@ final class SimTest: XCTestCase {
     }
     func openPassGenList() {
         // The QuickType key when it is there, otherwise the AutoFill menu.
-        let key = safari.descendants(matching: .button).matching(NSPredicate(format: "label IN {'Passwords', 'AutoFill Passwords', 'AutoFill Password', 'Passwords…'} OR identifier CONTAINS[c] 'password'")).firstMatch
+        let key = safari.descendants(matching: .button).matching(NSPredicate(format: "label IN {'Password Auto-fill', 'Passwords', 'AutoFill Passwords', 'AutoFill Password', 'Passwords…'} OR identifier CONTAINS[c] 'password'")).firstMatch
         if key.waitForExistence(timeout: 5) {
             print("KEY \(key.label)"); key.tap()
         } else {
@@ -154,10 +154,10 @@ final class SimTest: XCTestCase {
             tap(menu, safari, "autofill-menu")
             tap(safari.buttons["Passwords"].firstMatch, safari, "menu-passwords")
         }
-        for _ in 0..<10 where !safari.searchFields.firstMatch.exists { sleep(2); if safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch.exists { break } }
+        for _ in 0..<10 where !safari.searchFields.firstMatch.exists { sleep(2); if safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen' AND NOT label CONTAINS[c] 'website'")).firstMatch.exists { break } }
         shot("after-key")
         for host in [safari, springboard] {
-            let provider = host.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch
+            let provider = host.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen' AND NOT label CONTAINS[c] 'website'")).firstMatch
             if !safari.searchFields.firstMatch.exists, provider.exists { provider.tap(); print("PROVIDER tapped"); _ = safari.searchFields.firstMatch.waitForExistence(timeout: 40); break }
         }
         if !safari.searchFields.firstMatch.exists { dump(safari, "no-list") }
