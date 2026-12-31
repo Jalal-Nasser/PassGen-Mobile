@@ -53,7 +53,7 @@ final class SimTest: XCTestCase {
         field.typeText(master)
         tap(passgen.buttons["Create Vault"], passgen, "create")
         shot("after-create")
-        if variant != "nobio" {
+        if !variant.hasPrefix("nobio") {
             tap(passgen.alerts.buttons["Turn On"], passgen, "turn-on-faceid")
             sleep(1); shot("faceid-on")
             tap(passgen.alerts.buttons["OK"], passgen, "faceid-on-ok")
@@ -63,7 +63,8 @@ final class SimTest: XCTestCase {
         shot("vault")
 
         // 2. Settings: turn PassGen on for AutoFill
-        settings.launch()
+        settings.activate(); _ = settings.staticTexts["General"].firstMatch.waitForExistence(timeout: 60)
+        if !settings.staticTexts["General"].firstMatch.exists { settings.launch() }
         tap(settings.staticTexts["General"].firstMatch, settings, "general")
         let auto = settings.staticTexts["AutoFill & Passwords"].firstMatch
         if !auto.waitForExistence(timeout: 4) { settings.swipeUp() }
