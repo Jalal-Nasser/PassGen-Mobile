@@ -83,8 +83,7 @@ final class SimTest: XCTestCase {
 
         // 3. Safari: get past its one-time tip first
         openLogin()
-        let tip = safari.buttons["Close"].firstMatch
-        if tip.waitForExistence(timeout: 10) { sleep(2); shot("tip"); if tip.exists { tip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() } }
+        dismissTip(wait: 30)
         let user = safari.webViews.textFields.firstMatch
 
         if variant == "quicktype" {
@@ -100,7 +99,7 @@ final class SimTest: XCTestCase {
             openLogin()
             tap(user, safari, timeout: 40, "login-field-2")
             sleep(5)
-            openPassGenList(); shot("list")
+            dismissTip(wait: 2); openPassGenList(); shot("list")
             if tap(safari.staticTexts["GitHub Test"].firstMatch, safari, timeout: 30, "github-row") {
                 finish("list"); report("list")
             }
@@ -110,7 +109,7 @@ final class SimTest: XCTestCase {
         openLogin()
         tap(user, safari, timeout: 40, "login-field-3")
         sleep(5)
-        openPassGenList(); shot("list")
+        dismissTip(wait: 2); openPassGenList(); shot("list")
         let search = safari.searchFields.firstMatch
         if tap(search, safari, timeout: 30, "search") {
             search.typeText("bank"); sleep(2); shot("search-bank")
@@ -138,11 +137,24 @@ final class SimTest: XCTestCase {
         tap(passgen.navigationBars.buttons["Done"], passgen, "done")
         sleep(1)
     }
+    var tipDone = false
+    func dismissTip(wait: Double) {
+        guard !tipDone else { return }
+        let tip = safari.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'View Bookmarks'")).firstMatch
+        guard tip.waitForExistence(timeout: wait) else { return }
+        sleep(1)
+        let frame = tip.frame
+        for button in safari.buttons.matching(NSPredicate(format: "label == 'Close'")).allElementsBoundByIndex where abs(button.frame.midY - frame.minY) < 40 {
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); tipDone = true; print("TIP closed"); break
+        }
+        sleep(1); shot("tip")
+    }
     func openLogin() {
         safari.terminate()
         safari.launch()
         safari.open(URL(string: "https://github.com/login")!)
         sleep(4)
+        dismissTip(wait: 6)
     }
     func openPassGenList() {
         // The QuickType key when it is there, otherwise the AutoFill menu.
