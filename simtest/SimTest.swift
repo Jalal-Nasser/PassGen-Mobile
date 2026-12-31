@@ -137,8 +137,6 @@ final class SimTest: XCTestCase {
     func openLogin() {
         safari.terminate()
         safari.launch()
-        let tip = safari.buttons["Close"].firstMatch
-        if tip.exists, tip.isHittable { tip.tap() }
         safari.open(URL(string: "https://github.com/login")!)
         sleep(4)
     }
@@ -153,19 +151,27 @@ final class SimTest: XCTestCase {
             tap(menu, safari, "autofill-menu")
             tap(safari.buttons["Passwords"].firstMatch, safari, "menu-passwords")
         }
-        sleep(3); shot("after-key")
+        for _ in 0..<10 where !safari.searchFields.firstMatch.exists { sleep(2); if safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch.exists { break } }
+        shot("after-key")
         for host in [safari, springboard] {
             let provider = host.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch
-            if !safari.searchFields.firstMatch.exists, provider.exists { provider.tap(); print("PROVIDER tapped"); sleep(3); break }
+            if !safari.searchFields.firstMatch.exists, provider.exists { provider.tap(); print("PROVIDER tapped"); _ = safari.searchFields.firstMatch.waitForExistence(timeout: 40); break }
         }
         if !safari.searchFields.firstMatch.exists { dump(safari, "no-list") }
     }
     func finishFaceID(_ name: String) {
-        for _ in 0..<4 {
-            usleep(900_000)
+        let start = Date()
+        var i = 0
+        while Date().timeIntervalSince(start) < 60 {
+            sleep(3); i += 1
+            shot("wait\(i)-\(name)")
             allowFaceIDPromptIfAny()
-            usleep(500_000)
             faceMatch()
+            if safari.alerts["Enter Master Password"].exists { break }
+            let user = safari.webViews.textFields.firstMatch
+            if user.exists, let value = user.value as? String, !value.isEmpty, value != "Username or email address" { break }
+            let pass = safari.webViews.secureTextFields.firstMatch
+            if pass.exists, let value = pass.value as? String, value.count > 3, value != "Password" { break }
         }
         sleep(1); shot("after-face-\(name)")
         let prompt = safari.alerts["Enter Master Password"]

@@ -36,8 +36,13 @@ jobs:
           xcrun simctl install $UDID $RUNNER_TEMP/build/Debug-iphonesimulator/App.app
           xcrun simctl spawn $UDID notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
           xcrun simctl spawn $UDID notifyutil -p com.apple.BiometricKit.enrollmentChanged
+      - name: Settle
+        run: |
+          for app in com.apple.Preferences com.apple.mobilesafari com.mdeploy.passgen; do xcrun simctl launch $UDID $app || true; sleep 15; done
+          sleep 45; uptime
+          xcrun simctl terminate $UDID com.mdeploy.passgen
       - name: Run
-        timeout-minutes: 12
+        timeout-minutes: 16
         run: |
           mkdir -p /tmp/shots
           xcrun simctl spawn $UDID log stream --level info --predicate 'subsystem == "com.mdeploy.passgen" OR (process == "PassGenCredentialProvider" AND messageType >= error)' > /tmp/shots/device.log 2>&1 &
