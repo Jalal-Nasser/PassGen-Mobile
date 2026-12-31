@@ -1,5 +1,7 @@
-import Darwin
 import XCTest
+
+@_silgen_name("notify_post") @discardableResult
+func postDarwinNotification(_ name: UnsafePointer<CChar>) -> UInt32
 
 final class SimTest: XCTestCase {
     let passgen = XCUIApplication(bundleIdentifier: "com.mdeploy.passgen")
@@ -14,16 +16,16 @@ final class SimTest: XCTestCase {
     func shot(_ name: String) {
         shotIndex += 1
         let image = XCUIScreen.main.screenshot().image
-        let size = CGSize(width: image.size.width * 0.7, height: image.size.height * 0.7)
+        let size = CGSize(width: 130, height: 130 * image.size.height / image.size.width)
         let small = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        try? small.jpegData(compressionQuality: 0.5)?.write(to: URL(fileURLWithPath: String(format: "%@/%02d-%@.jpg", out, shotIndex, name)))
+        try? small.jpegData(compressionQuality: 0.6)?.write(to: URL(fileURLWithPath: String(format: "%@/%02d-%@.jpg", out, shotIndex, name)))
         print("SHOT \(shotIndex) \(name)")
     }
     func dump(_ app: XCUIApplication, _ why: String) {
         print("DUMP-BEGIN \(why)\n\(app.debugDescription)\nDUMP-END")
     }
     func faceMatch() {
-        notify_post("com.apple.BiometricKit_Sim.pearl.match")
+        postDarwinNotification("com.apple.BiometricKit_Sim.pearl.match")
     }
     @discardableResult
     func tap(_ element: XCUIElement, _ app: XCUIApplication, timeout: Double = 8, _ name: String) -> Bool {
