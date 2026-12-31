@@ -35,7 +35,7 @@ final class SimTest: XCTestCase {
         element.tap(); return true
     }
     func allowFaceIDPromptIfAny() {
-        for host in [springboard, passgen, safari] {
+        for host in [springboard] {
             for label in ["OK", "Allow"] {
                 let button = host.alerts.buttons[label]
                 if button.exists { button.tap(); print("ALLOWED FaceID permission in \(label)"); return }
@@ -83,11 +83,10 @@ final class SimTest: XCTestCase {
         let user = safari.webViews.textFields.firstMatch
         XCTAssertTrue(tap(user, safari, timeout: 25, "login-field"))
         sleep(3); shot("keyboard")
-        dump(safari, "keyboard")
         let suggestion = safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'jalal-test'")).firstMatch
         if suggestion.waitForExistence(timeout: 4) {
             print("QUICKTYPE suggestion shown")
-            suggestion.tap()
+            suggestion.tap(); sleep(2); shot("suggestion-tapped")
             finishFaceID("quicktype")
             report("quicktype")
         } else { print("QUICKTYPE missing") }
