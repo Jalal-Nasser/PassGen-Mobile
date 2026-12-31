@@ -29,12 +29,12 @@ jobs:
           echo '{}' > App/capacitor.config.json
           echo '<widget/>' > App/config.xml
           set -o pipefail
-          xcodebuild -project App.xcodeproj -target App -configuration Release -sdk iphonesimulator \
-            SYMROOT="$RUNNER_TEMP/build" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM= \
+          xcodebuild -project App.xcodeproj -target App -configuration Release -sdk iphoneos \
+            SYMROOT="$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO \
             build | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|warning: |BUILD' || { tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
       - name: Check the built products
         run: |
-          app="$RUNNER_TEMP/build/Release-iphonesimulator/App.app"
+          app="$RUNNER_TEMP/build/Release-iphoneos/App.app"
           ext="$app/PlugIns/PassGenCredentialProvider.appex"
           for bundle in "$app" "$ext"; do
             test -s "$bundle/public_suffixes.txt"
