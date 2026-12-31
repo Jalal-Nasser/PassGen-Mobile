@@ -40,11 +40,11 @@ jobs:
         timeout-minutes: 12
         run: |
           mkdir -p /tmp/shots
-          xcrun simctl spawn $UDID log stream --level debug --predicate 'subsystem == "com.mdeploy.passgen" OR (process == "PassGenCredentialProvider" AND eventMessage CONTAINS[c] "error")' > /tmp/shots/device.log 2>&1 &
+          xcrun simctl spawn $UDID log stream --level info --predicate 'subsystem == "com.mdeploy.passgen" OR (process == "PassGenCredentialProvider" AND messageType >= error)' > /tmp/shots/device.log 2>&1 &
           cd simtest
           TEST_RUNNER_SHOTS=/tmp/shots TEST_RUNNER_VARIANT=${{ matrix.variant }} xcodebuild -project SimTest.xcodeproj -scheme SimTest -destination "id=$UDID" -derivedDataPath $RUNNER_TEMP/dd test-without-building > /tmp/shots/test.log 2>&1 || true
-          grep -E '^(RESULT|MISSING|SHOT|QUICKTYPE|LIST|SEARCH|MASTER|CONFIG|ALLOWED)|error:|TEST' /tmp/shots/test.log | cut -c1-300
-          tail -60 /tmp/shots/device.log | cut -c1-300
+          grep -E '^(RESULT|MISSING|SHOT|QUICKTYPE|LIST|SEARCH|MASTER|CONFIG|PROVIDER|ALLOWED)|error:|TEST' /tmp/shots/test.log | cut -c1-300
+          grep -v "Accessibility" /tmp/shots/device.log | tail -80 | cut -c1-300
       - name: Print dumps
         if: always()
         run: sed -n '/DUMP-BEGIN/,/DUMP-END/p' /tmp/shots/test.log | grep -vE '^ *(Other|Window|Image)[^,]*, 0x[0-9a-f]+, \{\{[^}]*\}, \{[^}]*\}\}$' | cut -c1-220 | head -1500

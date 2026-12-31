@@ -75,7 +75,7 @@ final class SimTest: XCTestCase {
         sleep(3); shot("after-toggle")
         for label in ["Turn On", "OK", "Continue"] where settings.alerts.buttons[label].exists { settings.alerts.buttons[label].tap() }
         sleep(1); shot("config-ui")
-        if settings.buttons["Done"].exists { settings.buttons["Done"].tap(); print("CONFIG DONE tapped") } else { dump(settings, "config") }
+        if settings.buttons["Done"].waitForExistence(timeout: 40) { settings.buttons["Done"].tap(); print("CONFIG DONE tapped") } else { dump(settings, "config") }
         sleep(1); shot("after-config")
 
         // 3. Safari: suggestion above the keyboard
@@ -137,15 +137,28 @@ final class SimTest: XCTestCase {
     func openLogin() {
         safari.terminate()
         safari.launch()
+        let tip = safari.buttons["Close"].firstMatch
+        if tip.exists, tip.isHittable { tip.tap() }
         safari.open(URL(string: "https://github.com/login")!)
         sleep(4)
     }
     func openPassGenList() {
-        let key = safari.descendants(matching: .any).matching(NSPredicate(format: "label IN {'Passwords', 'AutoFill Passwords', 'AutoFill'} AND elementType IN {9, 7, 48}")).firstMatch
-        if tap(key, safari, "passwords-key") { sleep(2) }
-        shot("after-key")
-        let provider = safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch
-        if provider.exists, !safari.searchFields.firstMatch.exists { provider.tap() }
+        // The QuickType key when it is there, otherwise the AutoFill menu.
+        let key = safari.keyboards.buttons.matching(NSPredicate(format: "label CONTAINS 'Passwords'")).firstMatch
+        if key.waitForExistence(timeout: 3) {
+            key.tap()
+        } else {
+            let menu = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'AutoFill'")).firstMatch
+            if !menu.exists { safari.webViews.textFields.firstMatch.press(forDuration: 1.2) }
+            tap(menu, safari, "autofill-menu")
+            tap(safari.buttons["Passwords"].firstMatch, safari, "menu-passwords")
+        }
+        sleep(3); shot("after-key")
+        for host in [safari, springboard] {
+            let provider = host.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'PassGen'")).firstMatch
+            if !safari.searchFields.firstMatch.exists, provider.exists { provider.tap(); print("PROVIDER tapped"); sleep(3); break }
+        }
+        if !safari.searchFields.firstMatch.exists { dump(safari, "no-list") }
     }
     func finishFaceID(_ name: String) {
         for _ in 0..<4 {

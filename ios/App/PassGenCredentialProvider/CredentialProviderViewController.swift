@@ -175,6 +175,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        passgenAutofillLog.notice("TRACE didAppear")
         isOnScreen = true
         startPendingSelection()
     }
@@ -228,7 +229,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceForExtensionConfiguration() {
+        passgenAutofillLog.notice("TRACE config begin")
         let payload = PassGenAutofillContainer.loadMetadata()
+        passgenAutofillLog.notice("TRACE metadata loaded")
         // PassGen was just turned on in Settings, so iOS has no suggestions from it yet.
         if let payload {
             PassGenAutofillIdentityStore.register(payload.credentials)
@@ -253,6 +256,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: Screens
 
     private func showList(kind: AutofillCredentialKind, serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        passgenAutofillLog.notice("TRACE showList")
         let list = AutofillCredentialListViewController(
             metadata: PassGenAutofillContainer.loadMetadata()?.credentials ?? [],
             kind: kind,
@@ -307,6 +311,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         view.addSubview(navigation.view)
         navigation.didMove(toParent: self)
         content = navigation
+        passgenAutofillLog.notice("TRACE show end")
     }
 
     private func makeCancelButton() -> UIBarButtonItem {
@@ -318,6 +323,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: Unlocking
 
     private func unlock(_ selection: Selection) {
+        passgenAutofillLog.notice("TRACE unlock")
         let isTurnedOff = PassGenAutofillContainer.loadMetadata()?.biometricUnlockEnabled == false
         guard !isTurnedOff, PassGenVaultKeychain.hasMasterPassword else {
             askForMasterPassword(selection, message: messageForMissingFaceIDItem())
@@ -330,6 +336,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         ) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
+                passgenAutofillLog.notice("TRACE biometric \(String(describing: result.map { _ in 0 }), privacy: .public)")
                 switch result {
                 case .success(let password):
                     self.fill(selection, masterPassword: password, wasTyped: false)
@@ -412,6 +419,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func complete(with entry: AutofillVaultEntry, kind: AutofillCredentialKind) throws {
+        passgenAutofillLog.notice("TRACE completing")
         switch kind {
         case .password:
             let credential = ASPasswordCredential(user: entry.username, password: entry.password)
