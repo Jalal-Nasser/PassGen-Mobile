@@ -2,7 +2,7 @@ name: iOS check
 
 on:
   pull_request:
-    paths: ['ios/**', '.github/workflows/ios-check.yml']
+    paths: ['ios/**', 'scripts/*ios*', '.github/workflows/ios-check.yml']
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           swiftc Shared/PassGenAutofillCore.swift SharedTests/main.swift -o "$RUNNER_TEMP/passgen-tests"
           "$RUNNER_TEMP/passgen-tests" Shared/public_suffixes.txt
       # Compiles both targets without installing pods. Google sign-in and RevenueCat code sits behind
-      # canImport and is only compiled by the Appflow build.
+      # canImport and is only compiled by the TestFlight and Appflow builds.
       - name: Compile app and AutoFill extension
         run: |
           mkdir -p App/public
@@ -30,7 +30,7 @@ jobs:
           echo '<widget/>' > App/config.xml
           set -o pipefail
           xcodebuild -project App.xcodeproj -target App -configuration Release -sdk iphoneos \
-            SYMROOT="$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO \
+            SYMROOT="$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO AppIdentifierPrefix=ABCDE12345. \
             build | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|warning: |BUILD' || { tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
       - name: Check the built products
         run: |
@@ -40,3 +40,5 @@ jobs:
             test -s "$bundle/public_suffixes.txt"
             /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$bundle/Info.plist"
           done
+          "$GITHUB_WORKSPACE/scripts/ios-adhoc-sign.sh" "$app" ABCDE12345
+          "$GITHUB_WORKSPACE/scripts/verify-ios-signing.sh" "$app"
