@@ -1,0 +1,120 @@
+name: TestFlight
+
+# Started by hand from the Actions tab. Setup: TESTFLIGHT_UPLOAD.md.
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to TestFlight (off = build and sign only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency: testflight
+
+jobs:
+  testflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_SUPABASE_URL: ${{ secrets.IOS_SUPABASE_URL }}
+      IOS_SUPABASE_ANON_KEY: ${{ secrets.IOS_SUPABASE_ANON_KEY }}
+      IOS_REVENUECAT_API_KEY: ${{ secrets.IOS_REVENUECAT_API_KEY }}
+      IOS_GOOGLE_IOS_CLIENT_ID: ${{ secrets.IOS_GOOGLE_IOS_CLIENT_ID }}
+      IOS_GOOGLE_SERVER_CLIENT_ID: ${{ secrets.IOS_GOOGLE_SERVER_CLIENT_ID }}
+      IOS_DRIVE_APP_FOLDER: PassGenVault
+    steps:
+      - name: Check the settings
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          missing=()
+          for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 IOS_SUPABASE_URL IOS_SUPABASE_ANON_KEY \
+            IOS_REVENUECAT_API_KEY IOS_GOOGLE_IOS_CLIENT_ID IOS_GOOGLE_SERVER_CLIENT_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing repository secrets: ${missing[*]}"
+            exit 1
+          fi
+          wrong() { echo "::error::$1"; exit 1; }
+          suffix=.apps.googleusercontent.com
+          google="^[0-9]+-[a-z0-9]+${suffix//./\\.}$"
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || wrong "APPLE_TEAM_ID should be 10 letters and digits"
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || wrong "ASC_KEY_ID should be 10 letters and digits"
+          [[ "$ASC_ISSUER_ID" =~ ^[0-9a-f-]{36}$ ]] || wrong "ASC_ISSUER_ID should look like 00000000-0000-0000-0000-000000000000"
+          [[ "$ASC_KEY_P8" == "-----BEGIN PRIVATE KEY-----"*"-----END PRIVATE KEY-----"* ]] || wrong "ASC_KEY_P8 should be the whole .p8 file"
+          [[ "$IOS_SUPABASE_URL" =~ ^https://[a-z0-9]+\.supabase\.co/?$ ]] || wrong "IOS_SUPABASE_URL should look like https://name.supabase.co"
+          # Everything below ships inside the app, so a secret key must never pass.
+          [[ "$IOS_SUPABASE_ANON_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]] || wrong "IOS_SUPABASE_ANON_KEY should be the publishable key, which starts with sb_publishable_"
+          [[ "$IOS_REVENUECAT_API_KEY" =~ ^appl_[A-Za-z0-9]+$ ]] || wrong "IOS_REVENUECAT_API_KEY should be the public key that starts with appl_"
+          [[ "$IOS_GOOGLE_IOS_CLIENT_ID" =~ $google ]] || wrong "IOS_GOOGLE_IOS_CLIENT_ID should end in $suffix"
+          [[ "$IOS_GOOGLE_SERVER_CLIENT_ID" =~ $google ]] || wrong "IOS_GOOGLE_SERVER_CLIENT_ID should end in $suffix"
+          [[ "$IOS_GOOGLE_IOS_CLIENT_ID" != "$IOS_GOOGLE_SERVER_CLIENT_ID" ]] || wrong "The two Google client IDs should be different"
+          echo "IOS_GOOGLE_REVERSED_CLIENT_ID=com.googleusercontent.apps.${IOS_GOOGLE_IOS_CLIENT_ID%"$suffix"}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # Capacitor 8 needs 22, .nvmrc is for Appflow
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+
+      - name: Build
+        working-directory: ios/App
+        run: |
+          xcodebuild -version
+          set -o pipefail
+          # Signing is off here because Xcode would ask Apple for a development certificate on every run.
+          xcodebuild archive -workspace App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="$APPLE_TEAM_ID" AppIdentifierPrefix="$APPLE_TEAM_ID." \
+            IOS_SUPABASE_URL="$IOS_SUPABASE_URL" IOS_SUPABASE_ANON_KEY="$IOS_SUPABASE_ANON_KEY" \
+            IOS_REVENUECAT_API_KEY="$IOS_REVENUECAT_API_KEY" \
+            IOS_GOOGLE_IOS_CLIENT_ID="$IOS_GOOGLE_IOS_CLIENT_ID" \
+            IOS_GOOGLE_REVERSED_CLIENT_ID="$IOS_GOOGLE_REVERSED_CLIENT_ID" \
+            IOS_GOOGLE_SERVER_CLIENT_ID="$IOS_GOOGLE_SERVER_CLIENT_ID" IOS_DRIVE_APP_FOLDER="$IOS_DRIVE_APP_FOLDER" \
+            > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:' "$RUNNER_TEMP/build.log"; tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
+          app="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          "$GITHUB_WORKSPACE/scripts/ios-adhoc-sign.sh" "$app" "$APPLE_TEAM_ID"
+          "$GITHUB_WORKSPACE/scripts/verify-ios-signing.sh" "$app"
+
+      - name: Sign with Apple and upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          UPLOAD: ${{ inputs.upload }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$key")
+
+          export_archive() {
+            local options="$RUNNER_TEMP/$1.plist"
+            plutil -create xml1 "$options"
+            plutil -insert method -string app-store-connect "$options"
+            plutil -insert destination -string "$1" "$options"
+            plutil -insert signingStyle -string automatic "$options"
+            plutil -insert teamID -string "$APPLE_TEAM_ID" "$options"
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" -exportPath "$RUNNER_TEMP/$1" \
+              -exportOptionsPlist "$options" -allowProvisioningUpdates \
+              -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          }
+
+          # The signed app is checked before anything is sent.
+          export_archive export
+          unzip -q "$RUNNER_TEMP"/export/*.ipa -d "$RUNNER_TEMP/ipa"
+          scripts/verify-ios-signing.sh "$RUNNER_TEMP/ipa/Payload/App.app"
+          if [[ "$UPLOAD" == true ]]; then
+            export_archive upload
+            echo "Uploaded. Apple needs some minutes to process the build before it shows in TestFlight." >> "$GITHUB_STEP_SUMMARY"
+          fi
