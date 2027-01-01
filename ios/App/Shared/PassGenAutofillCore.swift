@@ -123,22 +123,26 @@ enum PassGenDomain {
         }
     }
 
-    /// The lowercased host of a web address or bare domain, without a leading "www.".
+    /// The lowercased host of a web address or bare domain, without a leading "www." unless that is the
+    /// name its owner registered, as in www.github.io.
     /// Returns nil for anything that isn't a website, such as "My bank" or android:// links.
-    static func host(from rawValue: String) -> String? {
+    static func host(from rawValue: String, suffixes: PublicSuffixList? = nil) -> String? {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-
-        let address: String
+        let remainder: Substring
         if let schemeEnd = trimmed.range(of: "://") {
             let scheme = trimmed[..<schemeEnd.lowerBound].lowercased()
             guard scheme == "http" || scheme == "https" else { return nil }
-            address = trimmed
+            remainder = trimmed[schemeEnd.upperBound...]
         } else {
-            address = "https://\(trimmed)"
+            remainder = trimmed[...]
         }
 
-        guard let components = URLComponents(string: address) else { return nil }
+        // Only the part before the path is parsed, because iOS 15 and 16 reject a whole address when its
+        // path or query has a space.
+        let authority = remainder.prefix(while: { !"/?#".contains($0) })
+        guard !authority.isEmpty,
+              authority.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: "https://\(authority)") else { return nil }
         let parsedHost: String?
         if #available(iOS 16.0, macOS 13.0, *) {
             parsedHost = components.encodedHost
@@ -150,8 +154,13 @@ enum PassGenDomain {
         while host.hasSuffix(".") {
             host.removeLast()
         }
-        if host.hasPrefix("www."), host.dropFirst(4).contains(".") {
-            host.removeFirst(4)
+        if host.hasPrefix("www.") {
+            let list = suffixes ?? .bundled
+            let shortHost = String(host.dropFirst(4))
+            if let site = registrableDomain(of: shortHost, suffixes: list),
+               site == registrableDomain(of: host, suffixes: list) {
+                host = shortHost
+            }
         }
         return host.isEmpty ? nil : host
     }
