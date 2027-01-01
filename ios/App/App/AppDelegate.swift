@@ -244,23 +244,6 @@ private enum NativeAuthProvider: String {
     case google
 }
 
-private enum BiometricUnlockError: LocalizedError {
-    case notAvailable(String)
-    case verificationFailed
-    case noStoredSecret
-
-    var errorDescription: String? {
-        switch self {
-        case .notAvailable(let reason):
-            return "Face ID is unavailable: \(reason)"
-        case .verificationFailed:
-            return "Face ID verification failed."
-        case .noStoredSecret:
-            return "Biometric unlock is not ready. Unlock once with your master password."
-        }
-    }
-}
-
 private enum SupabaseAuthError: LocalizedError {
     case invalidResponse
     case requestFailed(String)
@@ -849,18 +832,7 @@ private let websitePresets: [WebsitePreset] = [
 ]
 
 private func normalizedDomain(from rawURL: String) -> String? {
-    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-
-    if let directURL = URL(string: trimmed), let host = directURL.host {
-        return host.replacingOccurrences(of: "www.", with: "")
-    }
-
-    if let prefixed = URL(string: "https://\(trimmed)"), let host = prefixed.host {
-        return host.replacingOccurrences(of: "www.", with: "")
-    }
-
-    return nil
+    PassGenDomain.host(from: rawURL)
 }
 
 private struct AlertState: Identifiable {
@@ -888,65 +860,10 @@ private struct VaultEntry: Codable, Identifiable, Hashable {
     var updatedAt: Date
 }
 
-private struct AutofillCredentialMetadata: Codable, Hashable {
-    var id: String
-    var serviceIdentifier: String
-    var serviceIdentifierType: String
-    var serviceName: String
-    var username: String
-    var domain: String?
-    var hasPassword: Bool
-    var hasOneTimeCode: Bool
-    var updatedAt: Date
-
-    var passwordRecordIdentifier: String {
-        id
-    }
-
-    var oneTimeCodeRecordIdentifier: String {
-        "\(id):totp"
-    }
-
-    var oneTimeCodeLabel: String {
-        let trimmedService = serviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedService.isEmpty, !trimmedUser.isEmpty {
-            return "\(trimmedService) (\(trimmedUser))"
-        }
-        return trimmedService.isEmpty ? "PassGen code" : trimmedService
-    }
-
-    var credentialServiceIdentifier: ASCredentialServiceIdentifier {
-        let type: ASCredentialServiceIdentifier.IdentifierType = serviceIdentifierType == "URL" ? .URL : .domain
-        return ASCredentialServiceIdentifier(identifier: serviceIdentifier, type: type)
-    }
-}
-
-private struct AutofillMetadataPayload: Codable {
-    var version: Int
-    var updatedAt: Date
-    var credentials: [AutofillCredentialMetadata]
-}
-
 private enum PassGenAutofillSharedStore {
-    static let appGroupIdentifier = "group.com.mdeploy.passgen"
-    static let metadataFileName = "autofill-metadata.json"
-    static let encryptedVaultFileName = "passgen-vault.pgvault"
-
-    private static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return encoder
-    }()
-
-    private static var containerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
-    }
-
-    static func sync(entries: [VaultEntry], encryptedVaultURL: URL) {
-        guard let containerURL else {
-            passgenAuthLog.error("AutoFill App Group container unavailable group=\(appGroupIdentifier, privacy: .public)")
+    static func sync(entries: [VaultEntry], encryptedVaultURL: URL, biometricUnlockEnabled: Bool) {
+        guard let containerURL = PassGenAutofillContainer.url, let sharedVaultURL = PassGenAutofillContainer.encryptedVaultURL else {
+            passgenAuthLog.error("AutoFill App Group container unavailable group=\(PassGenAutofillConstants.appGroupIdentifier, privacy: .public)")
             return
         }
 
@@ -954,97 +871,74 @@ private enum PassGenAutofillSharedStore {
             try FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: encryptedVaultURL.path) {
                 let encryptedData = try Data(contentsOf: encryptedVaultURL)
-                try encryptedData.write(to: containerURL.appendingPathComponent(encryptedVaultFileName), options: .atomic)
+                try encryptedData.write(to: sharedVaultURL, options: .atomic)
             }
 
             let metadata = entries.compactMap(makeMetadata)
-            let payload = AutofillMetadataPayload(version: 1, updatedAt: Date(), credentials: metadata)
-            let payloadData = try encoder.encode(payload)
-            try payloadData.write(to: containerURL.appendingPathComponent(metadataFileName), options: .atomic)
-            replaceCredentialIdentities(with: metadata)
+            try PassGenAutofillContainer.saveMetadata(AutofillMetadataPayload(
+                version: PassGenAutofillConstants.metadataVersion,
+                updatedAt: Date(),
+                credentials: metadata,
+                biometricUnlockEnabled: biometricUnlockEnabled
+            ))
+            PassGenAutofillIdentityStore.register(metadata)
             passgenAuthLog.info("AutoFill metadata synced credentials=\(metadata.count, privacy: .public)")
         } catch {
             passgenAuthLog.error("AutoFill metadata sync failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    static func clear() {
-        guard let containerURL else { return }
-        try? FileManager.default.removeItem(at: containerURL.appendingPathComponent(metadataFileName))
-        try? FileManager.default.removeItem(at: containerURL.appendingPathComponent(encryptedVaultFileName))
-        ASCredentialIdentityStore.shared.removeAllCredentialIdentities { success, error in
-            if let error {
-                passgenAuthLog.error("AutoFill identity clear failed success=\(success, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-            } else {
-                passgenAuthLog.info("AutoFill identities cleared success=\(success, privacy: .public)")
-            }
+    /// Needs no unlocked vault. Covers PassGen being turned on in iOS Settings after the last sync.
+    static func refreshIdentities() {
+        guard let payload = PassGenAutofillContainer.loadMetadata() else { return }
+        PassGenAutofillIdentityStore.register(payload.credentials)
+    }
+
+    /// Tells the extension whether it may use Face ID, so that it can explain a master password prompt.
+    static func setBiometricUnlockEnabled(_ enabled: Bool) {
+        guard var payload = PassGenAutofillContainer.loadMetadata() else { return }
+        payload.biometricUnlockEnabled = enabled
+        do {
+            try PassGenAutofillContainer.saveMetadata(payload)
+        } catch {
+            passgenAuthLog.error("AutoFill Face ID setting not shared: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private static func makeMetadata(from entry: VaultEntry) -> AutofillCredentialMetadata? {
-        let username = entry.username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entryName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let url = entry.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        let domain = (entry.websiteDomain ?? normalizedDomain(from: url))?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        let hasPassword = !username.isEmpty && !entry.password.isEmpty
-        let hasOneTimeCode = entry.totpSecret?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    static func clear() {
+        PassGenAutofillContainer.removeAll()
+        PassGenAutofillIdentityStore.removeAll()
+    }
 
+    private static func makeMetadata(from entry: VaultEntry) -> AutofillCredentialMetadata? {
+        let hasPassword = !entry.password.isEmpty
+        let hasOneTimeCode = entry.totpSecret?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         guard hasPassword || hasOneTimeCode else { return nil }
 
-        if let domain {
-            return AutofillCredentialMetadata(
-                id: entry.id,
-                serviceIdentifier: domain,
-                serviceIdentifierType: "domain",
-                serviceName: entryName.isEmpty ? domain : entryName,
-                username: username,
-                domain: domain,
-                hasPassword: hasPassword,
-                hasOneTimeCode: hasOneTimeCode,
-                updatedAt: entry.updatedAt
-            )
-        }
-
-        guard !url.isEmpty else { return nil }
+        let hosts = autofillHosts(for: entry)
+        let entryName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
         return AutofillCredentialMetadata(
             id: entry.id,
-            serviceIdentifier: url,
-            serviceIdentifierType: "URL",
-            serviceName: entryName.isEmpty ? url : entryName,
-            username: username,
-            domain: nil,
+            serviceName: entryName.isEmpty ? (hosts.first ?? "Untitled") : entryName,
+            username: entry.username.trimmingCharacters(in: .whitespacesAndNewlines),
+            hosts: hosts,
             hasPassword: hasPassword,
             hasOneTimeCode: hasOneTimeCode,
             updatedAt: entry.updatedAt
         )
     }
 
-    private static func replaceCredentialIdentities(with metadata: [AutofillCredentialMetadata]) {
-        var identities: [ASPasswordCredentialIdentity] = []
-        for item in metadata {
-            let serviceIdentifier = item.credentialServiceIdentifier
-            if item.hasPassword {
-                let identity = ASPasswordCredentialIdentity(
-                    serviceIdentifier: serviceIdentifier,
-                    user: item.username,
-                    recordIdentifier: item.passwordRecordIdentifier
-                )
-                identity.rank = 0
-                identities.append(identity)
-            }
-
-            if item.hasOneTimeCode {
-                passgenAuthLog.info("AutoFill OTP metadata exported; OTP identities are served by the credential provider extension on supported iOS versions.")
-            }
+    /// The entry's own website, plus the main site of its preset when both sign in at the same place.
+    /// The Microsoft preset signs in at login.live.com but also belongs to microsoft.com.
+    private static func autofillHosts(for entry: VaultEntry) -> [String] {
+        var hosts = [PassGenDomain.host(from: entry.url) ?? PassGenDomain.host(from: entry.websiteDomain ?? "")].compactMap { $0 }
+        if let preset = websitePresets.first(where: { $0.id == entry.websitePresetId }),
+           let loginHost = PassGenDomain.host(from: preset.loginURL),
+           hosts.contains(loginHost) {
+            hosts.append(preset.domain)
         }
-
-        ASCredentialIdentityStore.shared.replaceCredentialIdentities(with: identities) { success, error in
-            if let error {
-                passgenAuthLog.error("AutoFill identity replace failed success=\(success, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-            } else {
-                passgenAuthLog.info("AutoFill identities replaced count=\(identities.count, privacy: .public) success=\(success, privacy: .public)")
-            }
-        }
+        var seen = Set<String>()
+        return hosts.filter { seen.insert($0).inserted }
     }
 }
 
@@ -1240,121 +1134,6 @@ private struct VaultFile: Codable {
     var nonce: String
     var tag: String
     var ciphertext: String
-}
-
-private enum NativeKeychain {
-    private static let service = "com.passgen.native.ios"
-    private static let account = "vault-master-password"
-    private static let accessGroupInfoKey = "PassGenKeychainAccessGroup"
-
-    private static var sharedAccessGroup: String? {
-        (Bundle.main.object(forInfoDictionaryKey: accessGroupInfoKey) as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty
-    }
-
-    static func saveMasterPassword(_ password: String) {
-        deleteMasterPassword()
-
-        guard let accessControl = SecAccessControlCreateWithFlags(
-            nil,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            .biometryCurrentSet,
-            nil
-        ) else { return }
-
-        guard let passwordData = password.data(using: .utf8) else { return }
-
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessControl as String: accessControl,
-            kSecValueData as String: passwordData
-        ]
-        if let sharedAccessGroup {
-            query[kSecAttrAccessGroup as String] = sharedAccessGroup
-        }
-
-        SecItemAdd(query as CFDictionary, nil)
-    }
-
-    static func evaluateBiometricAndReadPassword(prompt: String, completion: @escaping (Result<String, BiometricUnlockError>) -> Void) {
-        let context = LAContext()
-        context.localizedFallbackTitle = ""
-        context.localizedCancelTitle = "Use Master Password"
-
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            let reason = error?.localizedDescription ?? "Biometric authentication is not set up."
-            completion(.failure(.notAvailable(reason)))
-            return
-        }
-
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: prompt) { success, _ in
-            guard success else {
-                completion(.failure(.verificationFailed))
-                return
-            }
-
-            guard let password = readMasterPassword(using: context) else {
-                completion(.failure(.noStoredSecret))
-                return
-            }
-
-            completion(.success(password))
-        }
-    }
-
-    private static func readMasterPassword(using context: LAContext) -> String? {
-        context.interactionNotAllowed = true
-        var sharedQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecUseAuthenticationContext as String: context
-        ]
-        if let sharedAccessGroup {
-            sharedQuery[kSecAttrAccessGroup as String] = sharedAccessGroup
-        }
-
-        if let value = readPassword(query: sharedQuery) {
-            return value
-        }
-
-        var legacyQuery = sharedQuery
-        legacyQuery.removeValue(forKey: kSecAttrAccessGroup as String)
-        return readPassword(query: legacyQuery)
-    }
-
-    private static func readPassword(query: [String: Any]) -> String? {
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-
-        return value
-    }
-
-    static func deleteMasterPassword() {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        if let sharedAccessGroup {
-            query[kSecAttrAccessGroup as String] = sharedAccessGroup
-        }
-        SecItemDelete(query as CFDictionary)
-
-        var legacyQuery = query
-        legacyQuery.removeValue(forKey: kSecAttrAccessGroup as String)
-        SecItemDelete(legacyQuery as CFDictionary)
-    }
 }
 
 private enum VaultStoreError: LocalizedError {
@@ -1688,6 +1467,7 @@ private final class NativeVaultViewModel: ObservableObject {
     @Published var showPlanSheet = false
     @Published var selectedTier: PremiumTier = .free
     @Published var passkeyUnlockEnabled = false
+    @Published var showBiometricOffer = false
     @Published var notificationsEnabled = false
     @Published var notificationStatusMessage = ""
     @Published var authProviderLabel = "Not Connected"
@@ -1719,6 +1499,7 @@ private final class NativeVaultViewModel: ObservableObject {
     private let onboardingStorageKey = "passgen-onboarding-complete-native"
     private let planStorageKey = "passgen-plan-tier-native"
     private let passkeyEnabledStorageKey = "passgen-passkey-enabled-native"
+    private let biometricOfferShownStorageKey = "passgen-biometric-offer-shown-native"
     private let notificationsEnabledStorageKey = "passgen-notifications-enabled-native"
     private let authProviderStorageKey = "passgen-auth-provider-native"
     private let authEmailStorageKey = "passgen-auth-email-native"
@@ -1733,6 +1514,7 @@ private final class NativeVaultViewModel: ObservableObject {
     private let networkMonitorQueue = DispatchQueue(label: "com.mdeploy.passgen.network-monitor")
     private var lastLoggedSyncDisabledReason = ""
     private var lastSuccessfulPassword = ""
+    private var didPromptBiometricsAtLaunch = false
     private let onboardingPagesData: [OnboardingPage] = [
         OnboardingPage(
             id: 0,
@@ -1966,6 +1748,12 @@ private final class NativeVaultViewModel: ObservableObject {
         generatedPassword = generatePassword()
         startNetworkMonitor()
         logSyncNowAvailability(source: "bootstrap")
+        PassGenAutofillSharedStore.setBiometricUnlockEnabled(passkeyUnlockEnabled)
+        PassGenAutofillSharedStore.refreshIdentities()
+        if !passkeyUnlockEnabled {
+            // The keychain outlives a deleted app, so a reinstall can find the previous vault's password.
+            PassGenVaultKeychain.deleteMasterPassword()
+        }
 
         refreshSupabaseSessionIfNeeded()
         refreshTierFromRevenueCat()
@@ -2001,7 +1789,7 @@ private final class NativeVaultViewModel: ObservableObject {
         purchaseTier(tier)
     }
 
-    func unlockVault() {
+    func unlockVault(usingBiometrics: Bool = false) {
         let enteredPassword = masterPassword
         do {
             try store.unlock(password: masterPassword)
@@ -2019,7 +1807,14 @@ private final class NativeVaultViewModel: ObservableObject {
             lastSuccessfulPassword = enteredPassword
 
             if passkeyUnlockEnabled {
-                NativeKeychain.saveMasterPassword(enteredPassword)
+                if !usingBiometrics, PassGenVaultKeychain.isBiometryAvailable {
+                    let status = PassGenVaultKeychain.saveMasterPassword(enteredPassword)
+                    if status != errSecSuccess {
+                        alertState = AlertState(message: "Face ID could not be prepared (error \(status)). PassGen will keep asking for your master password.")
+                    }
+                }
+            } else {
+                offerBiometricUnlockOnce()
             }
 
             masterPassword = ""
@@ -2048,20 +1843,54 @@ private final class NativeVaultViewModel: ObservableObject {
     }
 
     func setPasskeyUnlockEnabled(_ enabled: Bool) {
+        guard enabled else {
+            applyPasskeyUnlockEnabled(false)
+            PassGenVaultKeychain.deleteMasterPassword()
+            alertState = AlertState(message: "Biometric unlock disabled.")
+            return
+        }
+
+        guard PassGenVaultKeychain.isBiometryAvailable else {
+            applyPasskeyUnlockEnabled(false)
+            alertState = AlertState(message: "Face ID is not available to PassGen. Check that Face ID is set up, and that it is allowed for PassGen in iOS Settings.")
+            return
+        }
+
+        guard !lastSuccessfulPassword.isEmpty else {
+            applyPasskeyUnlockEnabled(true)
+            alertState = AlertState(message: "Biometric unlock will activate after your next manual unlock.")
+            return
+        }
+
+        let status = PassGenVaultKeychain.saveMasterPassword(lastSuccessfulPassword)
+        guard status == errSecSuccess else {
+            applyPasskeyUnlockEnabled(false)
+            alertState = AlertState(message: "Face ID could not be turned on (error \(status)).")
+            return
+        }
+        applyPasskeyUnlockEnabled(true)
+        alertState = AlertState(message: "Face ID is on. It now unlocks PassGen and fills your passwords in Safari and other apps.")
+    }
+
+    private func applyPasskeyUnlockEnabled(_ enabled: Bool) {
         passkeyUnlockEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: passkeyEnabledStorageKey)
+        PassGenAutofillSharedStore.setBiometricUnlockEnabled(enabled)
+    }
 
-        if enabled {
-            if !lastSuccessfulPassword.isEmpty {
-                NativeKeychain.saveMasterPassword(lastSuccessfulPassword)
-                alertState = AlertState(message: "Biometric unlock enabled. Face ID will be required.")
-            } else {
-                alertState = AlertState(message: "Biometric unlock will activate after your next manual unlock.")
-            }
-        } else {
-            NativeKeychain.deleteMasterPassword()
-            alertState = AlertState(message: "Biometric unlock disabled.")
-        }
+    /// AutoFill can only use Face ID once this is on, and it is off by default. Asked one time only.
+    private func offerBiometricUnlockOnce() {
+        guard !UserDefaults.standard.bool(forKey: biometricOfferShownStorageKey),
+              PassGenVaultKeychain.isBiometryAvailable else { return }
+        UserDefaults.standard.set(true, forKey: biometricOfferShownStorageKey)
+        showBiometricOffer = true
+    }
+
+    func promptBiometricsAtLaunch() {
+        guard !didPromptBiometricsAtLaunch else { return }
+        didPromptBiometricsAtLaunch = true
+        guard hasVault, passkeyUnlockEnabled, PassGenVaultKeychain.hasMasterPassword else { return }
+        unlockWithPasskey()
     }
 
     func setNotificationsEnabled(_ enabled: Bool) {
@@ -2126,13 +1955,18 @@ private final class NativeVaultViewModel: ObservableObject {
             return
         }
 
-        NativeKeychain.evaluateBiometricAndReadPassword(prompt: "Unlock PassGen Vault with Face ID") { [weak self] result in
+        PassGenVaultKeychain.readMasterPasswordWithBiometrics(
+            prompt: "Unlock PassGen Vault with Face ID",
+            fallbackTitle: ""
+        ) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 switch result {
                 case .success(let storedPassword):
                     self.masterPassword = storedPassword
-                    self.unlockVault()
+                    self.unlockVault(usingBiometrics: true)
+                case .failure(.cancelled), .failure(.useMasterPassword):
+                    break
                 case .failure(let error):
                     self.alertState = AlertState(
                         message: error.errorDescription ?? "Face ID unlock failed. Use your master password."
@@ -2543,6 +2377,7 @@ private final class NativeVaultViewModel: ObservableObject {
         refreshTierFromRevenueCat()
         refreshNotificationAuthorizationStatus()
         logSyncNowAvailability(source: "foreground")
+        PassGenAutofillSharedStore.refreshIdentities()
         if isUnlocked {
             triggerAutoSync(reason: "foreground")
         }
@@ -3602,7 +3437,11 @@ private final class NativeVaultViewModel: ObservableObject {
         do {
             let loadedEntries = try store.listEntries()
             entries = loadedEntries
-            PassGenAutofillSharedStore.sync(entries: loadedEntries, encryptedVaultURL: store.encryptedVaultFileURL)
+            PassGenAutofillSharedStore.sync(
+                entries: loadedEntries,
+                encryptedVaultURL: store.encryptedVaultFileURL,
+                biometricUnlockEnabled: passkeyUnlockEnabled
+            )
         } catch {
             alertState = AlertState(message: "Unable to load vault entries.")
         }
@@ -3781,12 +3620,13 @@ private final class NativeVaultViewModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: onboardingStorageKey)
             UserDefaults.standard.removeObject(forKey: planStorageKey)
             UserDefaults.standard.removeObject(forKey: passkeyEnabledStorageKey)
+            UserDefaults.standard.removeObject(forKey: biometricOfferShownStorageKey)
             UserDefaults.standard.removeObject(forKey: notificationsEnabledStorageKey)
             UserDefaults.standard.removeObject(forKey: authProviderStorageKey)
             UserDefaults.standard.removeObject(forKey: authEmailStorageKey)
             UserDefaults.standard.removeObject(forKey: cloudProviderStorageKey)
             UserDefaults.standard.removeObject(forKey: cloudSyncAtStorageKey)
-            NativeKeychain.deleteMasterPassword()
+            PassGenVaultKeychain.deleteMasterPassword()
             NativeSessionKeychain.delete()
             NativeDeveloperAPIKeyKeychain.delete()
             PassGenAutofillSharedStore.clear()
@@ -3860,6 +3700,14 @@ private struct NativeVaultRootView: View {
                 NativeUnlockView(viewModel: viewModel)
             } else {
                 NativeMainTabView(viewModel: viewModel)
+                    .alert("Use Face ID?", isPresented: $viewModel.showBiometricOffer) {
+                        Button("Turn On") {
+                            viewModel.setPasskeyUnlockEnabled(true)
+                        }
+                        Button("Not Now", role: .cancel) {}
+                    } message: {
+                        Text("Unlock PassGen and fill your passwords in Safari and other apps with Face ID instead of your master password. You can change this in Settings.")
+                    }
             }
         }
         .alert(item: $viewModel.alertState) { alert in
@@ -4281,6 +4129,7 @@ private struct NativeUnlockView: View {
         .padding(.horizontal, 10)
         .onAppear {
             viewModel.logVaultLockedStateRender(source: "unlock-view-appear")
+            viewModel.promptBiometricsAtLaunch()
         }
         .onChange(of: viewModel.authProviderLabel) { _ in
             viewModel.logVaultLockedStateRender(source: "auth-provider-change")
